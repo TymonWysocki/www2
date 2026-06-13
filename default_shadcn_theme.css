@@ -1,0 +1,34 @@
+import { createBrowserRouter } from "react-router";
+import { Home } from "./components/Home";
+import { PlayerSetup } from "./components/PlayerSetup";
+import { Game } from "./components/Game";
+import { GameModeSelect } from "./components/GameModeSelect";
+import { ChaosSetup } from "./components/ChaosSetup";
+import { GameChaos } from "./components/GameChaos";
+
+export const router = createBrowserRouter([
+  {
+    path: "/",
+    Component: Home,
+  },
+  {
+    path: "/mode-select",
+    Component: GameModeSelect,
+  },
+  {
+    path: "/setup",
+    Component: PlayerSetup,
+  },
+  {
+    path: "/game",
+    Component: Game,
+  },
+  {
+    path: "/chaos-setup",
+    Component: ChaosSetup,
+  },
+  {
+    path: "/game-chaos",
+    Component: GameChaos,
+  },
+]);

@@ -1,0 +1,219 @@
+import { useState, useEffect } from "react";
+import { useNavigate } from "react-router";
+import { User, Glasses, Crown, Shield, Star } from "lucide-react";
+
+type PlayerData = {
+  nickname: string;
+  avatarColor: string;
+  accessory: string | null;
+};
+
+const AVATAR_COLORS = [
+  { name: "Niebieski", value: "#3b82f6" },
+  { name: "Czerwony", value: "#ef4444" },
+  { name: "Zielony", value: "#22c55e" },
+  { name: "Żółty", value: "#eab308" },
+  { name: "Fioletowy", value: "#a855f7" },
+  { name: "Różowy", value: "#ec4899" },
+  { name: "Pomarańczowy", value: "#f97316" },
+  { name: "Turkusowy", value: "#06b6d4" },
+];
+
+const ACCESSORIES = [
+  { id: "none", name: "Brak", icon: null },
+  { id: "glasses", name: "Okulary", icon: Glasses },
+  { id: "crown", name: "Korona", icon: Crown },
+  { id: "shield", name: "Tarcza", icon: Shield },
+  { id: "star", name: "Gwiazda", icon: Star },
+];
+
+export function PlayerSetup() {
+  const navigate = useNavigate();
+  const [mode, setMode] = useState<"select" | "guest" | "custom">("select");
+  const [playerData, setPlayerData] = useState<PlayerData>({
+    nickname: "",
+    avatarColor: AVATAR_COLORS[0].value,
+    accessory: "none",
+  });
+
+  useEffect(() => {
+    const savedData = sessionStorage.getItem("playerData");
+    if (savedData) {
+      const data = JSON.parse(savedData) as PlayerData;
+      setPlayerData(data);
+      setMode(data.nickname === "Gość" ? "guest" : "custom");
+    }
+  }, []);
+
+  // Handle guest mode navigation in useEffect
+  useEffect(() => {
+    if (mode === "guest") {
+      const data = { nickname: "Gość", avatarColor: "#3b82f6", accessory: null };
+      sessionStorage.setItem("playerData", JSON.stringify(data));
+      navigate("/game");
+    }
+  }, [mode, navigate]);
+
+  const handleStartGame = () => {
+    const data = mode === "guest" 
+      ? { nickname: "Gość", avatarColor: "#3b82f6", accessory: null }
+      : playerData;
+    
+    sessionStorage.setItem("playerData", JSON.stringify(data));
+    navigate("/game");
+  };
+
+  if (mode === "select") {
+    return (
+      <div className="size-full flex items-center justify-center bg-gradient-to-br from-green-900 via-green-700 to-emerald-800">
+        <div className="bg-white rounded-3xl shadow-2xl p-12 max-w-lg w-full mx-4">
+          <h2 className="text-4xl font-bold text-green-900 mb-8 text-center">
+            Wybierz tryb gry
+          </h2>
+          <div className="space-y-4">
+            <button
+              onClick={() => setMode("guest")}
+              className="w-full py-6 bg-gray-200 hover:bg-gray-300 text-gray-800 font-bold text-xl rounded-xl transition-all duration-200 hover:scale-105"
+            >
+              Graj jako gość
+            </button>
+            <button
+              onClick={() => setMode("custom")}
+              className="w-full py-6 bg-green-600 hover:bg-green-500 text-white font-bold text-xl rounded-xl transition-all duration-200 hover:scale-105"
+            >
+              Stwórz profil
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Guest mode is handled by useEffect, so just show a loading state
+  if (mode === "guest") {
+    return (
+      <div className="size-full flex items-center justify-center bg-gradient-to-br from-green-900 via-green-700 to-emerald-800">
+        <div className="text-white text-2xl">Ładowanie...</div>
+      </div>
+    );
+  }
+
+  const selectedAccessory = ACCESSORIES.find(a => a.id === playerData.accessory);
+
+  return (
+    <div className="size-full flex items-center justify-center bg-gradient-to-br from-green-900 via-green-700 to-emerald-800 overflow-y-auto py-8">
+      <div className="bg-white rounded-3xl shadow-2xl p-8 max-w-2xl w-full mx-4">
+        <h2 className="text-4xl font-bold text-green-900 mb-8 text-center">
+          Edytor awatara
+        </h2>
+
+        {/* Podgląd awatara */}
+        <div className="flex justify-center mb-8">
+          <div className="relative">
+            <div
+              className="w-32 h-32 rounded-full flex items-center justify-center shadow-xl"
+              style={{ backgroundColor: playerData.avatarColor }}
+            >
+              <User className="size-16 text-white" strokeWidth={2.5} />
+            </div>
+            {selectedAccessory?.icon && (
+              <div className="absolute -top-2 -right-2 bg-yellow-400 rounded-full p-2 shadow-lg">
+                {selectedAccessory.icon && <selectedAccessory.icon className="size-8 text-yellow-900" />}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Nickname */}
+        <div className="mb-6">
+          <label className="block text-lg font-semibold text-gray-700 mb-2">
+            Nickname
+          </label>
+          <input
+            type="text"
+            value={playerData.nickname}
+            onChange={(e) => setPlayerData({ ...playerData, nickname: e.target.value })}
+            placeholder="Wpisz swój nick..."
+            maxLength={15}
+            className="w-full px-4 py-3 border-2 border-gray-300 rounded-xl focus:border-green-500 focus:outline-none text-lg"
+          />
+        </div>
+
+        {/* Kolor awatara */}
+        <div className="mb-6">
+          <label className="block text-lg font-semibold text-gray-700 mb-3">
+            Kolor awatara
+          </label>
+          <div className="grid grid-cols-4 gap-3">
+            {AVATAR_COLORS.map((color) => (
+              <button
+                key={color.value}
+                onClick={() => setPlayerData({ ...playerData, avatarColor: color.value })}
+                className={`h-16 rounded-xl transition-all duration-200 hover:scale-110 ${
+                  playerData.avatarColor === color.value
+                    ? "ring-4 ring-green-500 ring-offset-2"
+                    : "hover:ring-2 hover:ring-gray-300"
+                }`}
+                style={{ backgroundColor: color.value }}
+                title={color.name}
+              />
+            ))}
+          </div>
+        </div>
+
+        {/* Akcesoria */}
+        <div className="mb-8">
+          <label className="block text-lg font-semibold text-gray-700 mb-3">
+            Akcesoria
+          </label>
+          <div className="grid grid-cols-5 gap-3">
+            {ACCESSORIES.map((accessory) => (
+              <button
+                key={accessory.id}
+                onClick={() => setPlayerData({ ...playerData, accessory: accessory.id })}
+                className={`h-16 rounded-xl transition-all duration-200 hover:scale-110 flex items-center justify-center ${
+                  playerData.accessory === accessory.id
+                    ? "bg-green-500 ring-4 ring-green-500 ring-offset-2"
+                    : "bg-gray-100 hover:bg-gray-200"
+                }`}
+                title={accessory.name}
+              >
+                {accessory.icon && (
+                  <accessory.icon
+                    className={`size-7 ${
+                      playerData.accessory === accessory.id ? "text-white" : "text-gray-600"
+                    }`}
+                  />
+                )}
+                {!accessory.icon && (
+                  <span className={`text-2xl ${
+                    playerData.accessory === accessory.id ? "text-white" : "text-gray-400"
+                  }`}>
+                    ✕
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Przyciski */}
+        <div className="flex gap-4">
+          <button
+            onClick={() => setMode("select")}
+            className="flex-1 py-3 bg-gray-200 hover:bg-gray-300 text-gray-800 font-bold text-lg rounded-xl transition-all duration-200"
+          >
+            Wstecz
+          </button>
+          <button
+            onClick={handleStartGame}
+            disabled={!playerData.nickname.trim()}
+            className="flex-1 py-3 bg-green-600 hover:bg-green-500 disabled:bg-gray-300 disabled:cursor-not-allowed text-white font-bold text-lg rounded-xl transition-all duration-200"
+          >
+            Rozpocznij grę
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,145 @@
+import { useState } from "react";
+import { useNavigate } from "react-router";
+import { Home, Bot, Users } from "lucide-react";
+
+export function ChaosSetup() {
+  const navigate = useNavigate();
+  const [opponentType, setOpponentType] = useState<"bot" | "local">("bot");
+
+  const handleStart = () => {
+    sessionStorage.setItem("chaosOpponentType", opponentType);
+    navigate("/game-chaos");
+  };
+
+  return (
+    <div className="size-full flex items-center justify-center bg-gradient-to-br from-red-900 via-red-800 to-orange-900">
+      {/* Przycisk powrotu */}
+      <button
+        onClick={() => navigate("/mode-select")}
+        className="absolute top-6 left-6 flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-lg transition-colors"
+      >
+        <Home className="size-5" />
+        <span>Powrót</span>
+      </button>
+
+      <div className="max-w-3xl w-full px-8">
+        <div className="bg-slate-900/80 backdrop-blur-sm rounded-3xl p-10 shadow-2xl border-4 border-red-500">
+          <h1 className="text-4xl font-bold text-white text-center mb-3">
+            Tryb Chaos
+          </h1>
+          <p className="text-xl text-red-300 text-center mb-10">
+            Wybierz przeciwnika
+          </p>
+
+          {/* Wybór przeciwnika */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-10">
+            {/* Bot */}
+            <div
+              onClick={() => setOpponentType("bot")}
+              className={`cursor-pointer rounded-2xl p-6 transition-all duration-300 border-4 ${
+                opponentType === "bot"
+                  ? "bg-red-600 border-yellow-400 shadow-lg shadow-yellow-400/50 scale-105"
+                  : "bg-slate-800 border-slate-700 hover:border-slate-600"
+              }`}
+            >
+              <div className="flex flex-col items-center text-center">
+                <div className={`w-20 h-20 rounded-full flex items-center justify-center mb-4 ${
+                  opponentType === "bot" ? "bg-yellow-400" : "bg-slate-700"
+                }`}>
+                  <Bot className={`size-10 ${opponentType === "bot" ? "text-red-900" : "text-white"}`} />
+                </div>
+                
+                <h3 className="text-2xl font-bold text-white mb-2">
+                  Gracz vs Bot
+                </h3>
+                
+                <p className="text-sm text-gray-300">
+                  Zmierz się z inteligentnym przeciwnikiem AI
+                </p>
+              </div>
+            </div>
+
+            {/* Local PvP */}
+            <div
+              onClick={() => setOpponentType("local")}
+              className={`cursor-pointer rounded-2xl p-6 transition-all duration-300 border-4 ${
+                opponentType === "local"
+                  ? "bg-red-600 border-yellow-400 shadow-lg shadow-yellow-400/50 scale-105"
+                  : "bg-slate-800 border-slate-700 hover:border-slate-600"
+              }`}
+            >
+              <div className="flex flex-col items-center text-center">
+                <div className={`w-20 h-20 rounded-full flex items-center justify-center mb-4 ${
+                  opponentType === "local" ? "bg-yellow-400" : "bg-slate-700"
+                }`}>
+                  <Users className={`size-10 ${opponentType === "local" ? "text-red-900" : "text-white"}`} />
+                </div>
+                
+                <h3 className="text-2xl font-bold text-white mb-2">
+                  Gracz vs Gracz
+                </h3>
+                
+                <p className="text-sm text-gray-300">
+                  Lokalna rozgrywka na jednym urządzeniu
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Opis mechanik */}
+          <div className="bg-slate-800/80 rounded-xl p-6 mb-8">
+            <h3 className="text-xl font-bold text-yellow-400 mb-4">
+              ⚡ Mechaniki Trybu Chaos:
+            </h3>
+            
+            <div className="space-y-3 text-gray-300">
+              <div className="flex items-start gap-3">
+                <div className="w-6 h-6 bg-yellow-500 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5">
+                  <span className="text-sm font-bold text-red-900">⏱</span>
+                </div>
+                <div>
+                  <strong className="text-white">Limit Czasu:</strong> Każdy gracz ma 5 minut. Czas mija tylko podczas twojej tury.
+                </div>
+              </div>
+              
+              <div className="flex items-start gap-3">
+                <div className="w-6 h-6 bg-yellow-500 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5">
+                  <span className="text-sm font-bold text-red-900">⚡</span>
+                </div>
+                <div>
+                  <strong className="text-white">Power-upy:</strong> Zbieraj moce na stole (max 3). Kliknij ikonę aby użyć.
+                </div>
+              </div>
+              
+              <div className="flex items-start gap-3">
+                <div className="w-6 h-6 bg-yellow-500 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5">
+                  <span className="text-sm font-bold text-red-900">🚫</span>
+                </div>
+                <div>
+                  <strong className="text-white">Dynamiczne Łuzy:</strong> Łuzy zamykają się losowo (max 3 jednocześnie). Otwierają się po 20s.
+                </div>
+              </div>
+              
+              <div className="flex items-start gap-3">
+                <div className="w-6 h-6 bg-yellow-500 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5">
+                  <span className="text-sm font-bold text-red-900">🎯</span>
+                </div>
+                <div>
+                  <strong className="text-white">Przegrana:</strong> Czas == 00:00, wbicie czarnej 8 za wcześnie lub wbicie białej bili.
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Przycisk Start */}
+          <button
+            onClick={handleStart}
+            className="w-full py-5 bg-gradient-to-r from-yellow-500 to-orange-500 hover:from-yellow-400 hover:to-orange-400 text-red-900 font-bold text-2xl rounded-xl shadow-xl transition-all duration-300 hover:scale-105 hover:shadow-yellow-500/50"
+          >
+            ROZPOCZNIJ CHAOS! 🔥
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

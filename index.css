@@ -1,0 +1,1484 @@
+import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router";
+import { Home, RotateCcw } from "lucide-react";
+
+type Ball = {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  color: string;
+  stripe: boolean;
+  type: "cue" | "solid" | "stripe" | "eight";
+  pocketed: boolean;
+  rotation: number; // Dodane dla animacji obracania
+};
+
+type Player = {
+  nickname: string;
+  avatarColor: string;
+  ballType: "solid" | "stripe" | null;
+  pocketedBalls: number[]; // Dodane
+};
+
+const TABLE_WIDTH = 800;
+const TABLE_HEIGHT = 400;
+const BALL_RADIUS = 10;
+const POCKET_RADIUS = 18;
+const FRICTION = 0.98;
+const MIN_VELOCITY = 0.05;
+
+const POCKETS = [
+  { x: 10, y: 10 },
+  { x: TABLE_WIDTH / 2, y: 10 },
+  { x: TABLE_WIDTH - 10, y: 10 },
+  { x: 10, y: TABLE_HEIGHT - 10 },
+  { x: TABLE_WIDTH / 2, y: TABLE_HEIGHT - 10 },
+  { x: TABLE_WIDTH - 10, y: TABLE_HEIGHT - 10 },
+];
+
+export function Game() {
+  const navigate = useNavigate();
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [balls, setBalls] = useState<Ball[]>([]);
+  const [player, setPlayer] = useState<Player | null>(null);
+  const [bot, setBot] = useState<Player>({ nickname: "Bot", avatarColor: "#ef4444", ballType: null, pocketedBalls: [] });
+  const [currentPlayer, setCurrentPlayer] = useState<"player" | "bot">("player");
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
+  const [dragEnd, setDragEnd] = useState<{ x: number; y: number } | null>(null);
+  const [gameState, setGameState] = useState<"playing" | "aiming" | "waiting" | "gameover">("aiming");
+  const [message, setMessage] = useState("Twoja kolej! Ustaw siłę uderzenia.");
+  const [winner, setWinner] = useState("");
+  const [turnPocketedCorrectBall, setTurnPocketedCorrectBall] = useState(false);
+  const [turnPocketedAnyBall, setTurnPocketedAnyBall] = useState(false); // Nowa zmienna dla dowolnej bili
+  const animationRef = useRef<number>();
+
+  useEffect(() => {
+    const savedData = sessionStorage.getItem("playerData");
+    if (savedData) {
+      const data = JSON.parse(savedData);
+      setPlayer({ ...data, ballType: null, pocketedBalls: [] });
+    } else {
+      setPlayer({ nickname: "Gracz", avatarColor: "#3b82f6", ballType: null, pocketedBalls: [] });
+    }
+
+    initializeBalls();
+  }, []);
+
+  const initializeBalls = () => {
+    const newBalls: Ball[] = [];
+    
+    // Bila biała (cue ball)
+    newBalls.push({
+      id: 0,
+      x: TABLE_WIDTH * 0.25,
+      y: TABLE_HEIGHT / 2,
+      vx: 0,
+      vy: 0,
+      radius: BALL_RADIUS,
+      color: "#ffffff",
+      stripe: false,
+      type: "cue",
+      pocketed: false,
+      rotation: 0, // Dodane dla animacji obracania
+    });
+
+    // Bile kolorowe w formacji trójkąta
+    const ballColors = [
+      { id: 1, color: "#fbbf24", type: "solid" as const },
+      { id: 2, color: "#3b82f6", type: "solid" as const },
+      { id: 3, color: "#ef4444", type: "solid" as const },
+      { id: 4, color: "#a855f7", type: "solid" as const },
+      { id: 5, color: "#f97316", type: "solid" as const },
+      { id: 6, color: "#22c55e", type: "solid" as const },
+      { id: 7, color: "#991b1b", type: "solid" as const },
+      { id: 8, color: "#000000", type: "eight" as const }, // Czarna 8
+      { id: 9, color: "#fbbf24", type: "stripe" as const },
+      { id: 10, color: "#3b82f6", type: "stripe" as const },
+      { id: 11, color: "#ef4444", type: "stripe" as const },
+      { id: 12, color: "#a855f7", type: "stripe" as const },
+      { id: 13, color: "#f97316", type: "stripe" as const },
+      { id: 14, color: "#22c55e", type: "stripe" as const },
+      { id: 15, color: "#991b1b", type: "stripe" as const },
+    ];
+
+    const startX = TABLE_WIDTH * 0.7;
+    const startY = TABLE_HEIGHT / 2;
+    const spacing = BALL_RADIUS * 2.1;
+
+    // Ustawienie bil w trójkąt
+    let ballIndex = 0;
+    for (let row = 0; row < 5; row++) {
+      for (let col = 0; col <= row; col++) {
+        if (ballIndex < ballColors.length) {
+          const ball = ballColors[ballIndex];
+          const x = startX + row * spacing * Math.cos(Math.PI / 6);
+          const y = startY + (col - row / 2) * spacing;
+          
+          newBalls.push({
+            ...ball,
+            x,
+            y,
+            vx: 0,
+            vy: 0,
+            radius: BALL_RADIUS,
+            stripe: ball.type === "stripe",
+            pocketed: false,
+            rotation: Math.random() * Math.PI * 2, // Losowa początkowa rotacja
+          });
+          ballIndex++;
+        }
+      }
+    }
+
+    setBalls(newBalls);
+  };
+
+  useEffect(() => {
+    if (gameState === "playing") {
+      animationRef.current = requestAnimationFrame(updatePhysics);
+      return () => {
+        if (animationRef.current) {
+          cancelAnimationFrame(animationRef.current);
+        }
+      };
+    }
+  }, [gameState, balls]);
+
+  const updatePhysics = () => {
+    setBalls((prevBalls) => {
+      const newBalls = [...prevBalls];
+      let hasMovement = false;
+
+      // Aktualizacja pozycji bil
+      newBalls.forEach((ball) => {
+        if (!ball.pocketed) {
+          ball.x += ball.vx;
+          ball.y += ball.vy;
+          ball.vx *= FRICTION;
+          ball.vy *= FRICTION;
+          
+          // Aktualizacja rotacji na podstawie prędkości
+          const speed = Math.sqrt(ball.vx * ball.vx + ball.vy * ball.vy);
+          ball.rotation += speed * 0.5;
+
+          // Sprawdzenie kolizji ze ścianami
+          if (ball.x - ball.radius < 0 || ball.x + ball.radius > TABLE_WIDTH) {
+            ball.vx *= -0.8;
+            ball.x = Math.max(ball.radius, Math.min(TABLE_WIDTH - ball.radius, ball.x));
+          }
+          if (ball.y - ball.radius < 0 || ball.y + ball.radius > TABLE_HEIGHT) {
+            ball.vy *= -0.8;
+            ball.y = Math.max(ball.radius, Math.min(TABLE_HEIGHT - ball.radius, ball.y));
+          }
+
+          // Zatrzymanie bardzo wolnych bil
+          if (Math.abs(ball.vx) < MIN_VELOCITY && Math.abs(ball.vy) < MIN_VELOCITY) {
+            ball.vx = 0;
+            ball.vy = 0;
+          }
+
+          if (ball.vx !== 0 || ball.vy !== 0) {
+            hasMovement = true;
+          }
+        }
+      });
+
+      // Kolizje między bilami
+      for (let i = 0; i < newBalls.length; i++) {
+        for (let j = i + 1; j < newBalls.length; j++) {
+          const ball1 = newBalls[i];
+          const ball2 = newBalls[j];
+          
+          if (!ball1.pocketed && !ball2.pocketed) {
+            const dx = ball2.x - ball1.x;
+            const dy = ball2.y - ball1.y;
+            const distance = Math.sqrt(dx * dx + dy * dy);
+            
+            if (distance < ball1.radius + ball2.radius) {
+              const angle = Math.atan2(dy, dx);
+              const sin = Math.sin(angle);
+              const cos = Math.cos(angle);
+
+              // Rotacja prędkości
+              const vx1 = ball1.vx * cos + ball1.vy * sin;
+              const vy1 = ball1.vy * cos - ball1.vx * sin;
+              const vx2 = ball2.vx * cos + ball2.vy * sin;
+              const vy2 = ball2.vy * cos - ball2.vx * sin;
+
+              // Wymiana prędkości
+              const temp = vx1;
+              ball1.vx = (vx2 * cos - vy1 * sin) * 0.95;
+              ball1.vy = (vy1 * cos + vx2 * sin) * 0.95;
+              ball2.vx = (temp * cos - vy2 * sin) * 0.95;
+              ball2.vy = (vy2 * cos + temp * sin) * 0.95;
+
+              // Rozdzielenie bil
+              const overlap = ball1.radius + ball2.radius - distance;
+              ball1.x -= overlap / 2 * cos;
+              ball1.y -= overlap / 2 * sin;
+              ball2.x += overlap / 2 * cos;
+              ball2.y += overlap / 2 * sin;
+            }
+          }
+        }
+      }
+
+      // Sprawdzenie bil w łuzach
+      newBalls.forEach((ball) => {
+        if (!ball.pocketed) {
+          POCKETS.forEach((pocket) => {
+            const dx = ball.x - pocket.x;
+            const dy = ball.y - pocket.y;
+            const distance = Math.sqrt(dx * dx + dy * dy);
+            
+            if (distance < POCKET_RADIUS) {
+              ball.pocketed = true;
+              ball.vx = 0;
+              ball.vy = 0;
+              
+              // Zapisz która bila została wbita
+              if (ball.type !== "cue") {
+                const currentPlayerData = currentPlayer === "player" ? player : bot;
+                
+                // Oznacz że gracz wbił dowolną bilę (dla dodatkowej tury)
+                setTurnPocketedAnyBall(true);
+                
+                if (currentPlayer === "player" && player) {
+                  setPlayer(prev => prev ? { ...prev, pocketedBalls: [...prev.pocketedBalls, ball.id] } : prev);
+                  
+                  // Przypisanie typu bil graczowi przy pierwszym wbiciu
+                  if (!player.ballType && ball.type !== "eight") {
+                    setPlayer(prev => prev ? { ...prev, ballType: ball.type as "solid" | "stripe" } : prev);
+                    setBot(prev => ({ ...prev, ballType: ball.type === "solid" ? "stripe" : "solid" }));
+                  }
+                  
+                  // Sprawdź czy wbił swoją bilę
+                  if (currentPlayerData?.ballType && ball.type === currentPlayerData.ballType) {
+                    setTurnPocketedCorrectBall(true);
+                  }
+                } else if (currentPlayer === "bot") {
+                  setBot(prev => ({ ...prev, pocketedBalls: [...prev.pocketedBalls, ball.id] }));
+                  
+                  // Przypisanie typu bil botowi przy pierwszym wbiciu
+                  if (!bot.ballType && ball.type !== "eight") {
+                    setBot(prev => ({ ...prev, ballType: ball.type as "solid" | "stripe" }));
+                    setPlayer(prev => prev ? { ...prev, ballType: ball.type === "solid" ? "stripe" : "solid" } : prev);
+                  }
+                  
+                  // Sprawdź czy wbił swoją bilę
+                  if (currentPlayerData?.ballType && ball.type === currentPlayerData.ballType) {
+                    setTurnPocketedCorrectBall(true);
+                  }
+                }
+              }
+            }
+          });
+        }
+      });
+
+      if (!hasMovement && gameState === "playing") {
+        // Wszystkie bile się zatrzymały
+        setTimeout(() => {
+          const cueBall = newBalls.find(b => b.type === "cue");
+          const eightBall = newBalls.find(b => b.id === 8);
+          
+          if (cueBall?.pocketed) {
+            // Bila biała wpadła do łuzy - przegrana tury
+            setMessage("Bila biała wpadła do łuzy!");
+            setTimeout(() => {
+              cueBall.pocketed = false;
+              cueBall.x = TABLE_WIDTH * 0.25;
+              cueBall.y = TABLE_HEIGHT / 2;
+              cueBall.vx = 0;
+              cueBall.vy = 0;
+              switchTurn();
+            }, 1500);
+          } else if (eightBall?.pocketed) {
+            // Czarna ósemka wpadła - sprawdź czy gracz wygrał
+            const currentPlayerData = currentPlayer === "player" ? player : bot;
+            const playerBalls = newBalls.filter(b => 
+              b.type === currentPlayerData?.ballType && b.id !== 8
+            );
+            const allPlayerBallsPocketed = playerBalls.every(b => b.pocketed);
+            
+            if (allPlayerBallsPocketed) {
+              // Wygrana!
+              setGameState("gameover");
+              const winnerName = currentPlayer === "player" ? player?.nickname : bot.nickname;
+              setWinner(winnerName || "");
+              setMessage(`${winnerName} wygrywa! Wszystkie bile wbite!`);
+            } else {
+              // Przegrana - wbił czarną za wcześnie
+              setGameState("gameover");
+              const loserName = currentPlayer === "player" ? player?.nickname : bot.nickname;
+              const winnerName = currentPlayer === "player" ? bot.nickname : player?.nickname;
+              setWinner(winnerName || "");
+              setMessage(`${loserName} wbił czarną ósemkę za wcześnie! ${winnerName} wygrywa!`);
+            }
+          } else {
+            switchTurn();
+          }
+        }, 100);
+      }
+
+      return newBalls;
+    });
+
+    if (gameState === "playing") {
+      animationRef.current = requestAnimationFrame(updatePhysics);
+    }
+  };
+
+  const switchTurn = () => {
+    setGameState("waiting");
+    
+    // Sprawdź czy gracz wbił dowolną bilę w tej turze (dla dodatkowej tury)
+    if (turnPocketedAnyBall) {
+      // Gracz wbił jakąkolwiek bilę - dostaje kolejną turę
+      setTurnPocketedCorrectBall(false);
+      setTurnPocketedAnyBall(false);
+      
+      if (currentPlayer === "player") {
+        setMessage("Dobra robota! Strzelasz ponownie!");
+        setTimeout(() => {
+          setMessage("Twoja kolej! Ustaw siłę uderzenia.");
+          setGameState("aiming");
+        }, 1500);
+      } else {
+        setMessage("Bot wbił bilę! Strzela ponownie...");
+        setTimeout(() => {
+          executeBotMove();
+        }, 1500);
+      }
+    } else {
+      // Gracz nie wbił żadnej bili - zmiana gracza
+      setTurnPocketedCorrectBall(false);
+      setTurnPocketedAnyBall(false);
+      
+      if (currentPlayer === "player") {
+        setCurrentPlayer("bot");
+        setMessage("Ruch bota...");
+        
+        setTimeout(() => {
+          executeBotMove();
+        }, 1000);
+      } else {
+        setCurrentPlayer("player");
+        setMessage("Twoja kolej! Ustaw siłę uderzenia.");
+        setGameState("aiming");
+      }
+    }
+  };
+
+  const executeBotMove = () => {
+    const cueBall = balls.find(b => b.type === "cue" && !b.pocketed);
+    if (!cueBall) return;
+
+    let targetBalls = balls.filter(b => b.type !== "cue" && !b.pocketed && b.type !== "eight");
+
+    if (bot.ballType) {
+      targetBalls = targetBalls.filter(b => b.type === bot.ballType);
+
+      if (targetBalls.length === 0) {
+        const eightBall = balls.find(b => b.id === 8 && !b.pocketed);
+        if (eightBall) {
+          targetBalls = [eightBall];
+        }
+      }
+    }
+
+    if (targetBalls.length === 0) return;
+
+    // Funkcja sprawdzająca kolizję z bilą
+    const checkBallCollision = (x: number, y: number, ignoreBallId?: number) => {
+      for (const ball of balls) {
+        if (ball.pocketed || ball.id === cueBall.id || (ignoreBallId && ball.id === ignoreBallId)) continue;
+
+        const dist = Math.sqrt(
+          Math.pow(x - ball.x, 2) + Math.pow(y - ball.y, 2)
+        );
+
+        if (dist < BALL_RADIUS * 2.1) {
+          return ball;
+        }
+      }
+      return null;
+    };
+
+    // Symulacja lotu bili z uwzględnieniem odbić od band
+    const simulateBallPath = (startX: number, startY: number, vx: number, vy: number, maxSteps: number = 100) => {
+      let x = startX;
+      let y = startY;
+      let velX = vx;
+      let velY = vy;
+      const path: { x: number; y: number }[] = [{ x, y }];
+
+      for (let step = 0; step < maxSteps; step++) {
+        x += velX;
+        y += velY;
+        velX *= FRICTION;
+        velY *= FRICTION;
+
+        // Odbicia od band
+        if (x - BALL_RADIUS < 0 || x + BALL_RADIUS > TABLE_WIDTH) {
+          velX *= -0.8;
+          x = Math.max(BALL_RADIUS, Math.min(TABLE_WIDTH - BALL_RADIUS, x));
+        }
+        if (y - BALL_RADIUS < 0 || y + BALL_RADIUS > TABLE_HEIGHT) {
+          velY *= -0.8;
+          y = Math.max(BALL_RADIUS, Math.min(TABLE_HEIGHT - BALL_RADIUS, y));
+        }
+
+        path.push({ x, y });
+
+        // Zatrzymanie
+        if (Math.abs(velX) < MIN_VELOCITY && Math.abs(velY) < MIN_VELOCITY) {
+          break;
+        }
+      }
+
+      return path;
+    };
+
+    // Sprawdź czy ścieżka jest wolna od przeszkód
+    const isPathClear = (x1: number, y1: number, x2: number, y2: number, ignoreBallId?: number) => {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      const steps = Math.max(Math.ceil(dist / 3), 10);
+
+      for (let i = 1; i < steps; i++) {
+        const t = i / steps;
+        const checkX = x1 + dx * t;
+        const checkY = y1 + dy * t;
+
+        if (checkBallCollision(checkX, checkY, ignoreBallId)) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    // Oblicz punkt kontaktu dla idealnego uderzenia
+    const calculateContactPoint = (ballX: number, ballY: number, pocketX: number, pocketY: number) => {
+      // Kierunek od bili do łuzy
+      const dx = pocketX - ballX;
+      const dy = pocketY - ballY;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+
+      // Punkt kontaktu - bila biała musi uderzyć bilę z przeciwnej strony niż łuza
+      const contactX = ballX - (dx / dist) * BALL_RADIUS * 2;
+      const contactY = ballY - (dy / dist) * BALL_RADIUS * 2;
+
+      return { contactX, contactY };
+    };
+
+    // Analiza wszystkich możliwych strzałów
+    const allShots: Array<{
+      target: Ball;
+      pocket: typeof POCKETS[0];
+      aimX: number;
+      aimY: number;
+      score: number;
+      power: number;
+      cutAngle: number;
+      pocketingProbability: number;
+    }> = [];
+
+    for (const target of targetBalls) {
+      for (const pocket of POCKETS) {
+        // Oblicz punkt kontaktu
+        const { contactX, contactY } = calculateContactPoint(target.x, target.y, pocket.x, pocket.y);
+
+        // Wektor od bili białej do punktu kontaktu
+        const cueToBallDx = contactX - cueBall.x;
+        const cueToBallDy = contactY - cueBall.y;
+        const cueToBallDist = Math.sqrt(cueToBallDx * cueToBallDx + cueToBallDy * cueToBallDy);
+
+        // Sprawdź czy ścieżka do bili docelowej jest wolna
+        if (!isPathClear(cueBall.x, cueBall.y, target.x, target.y, target.id)) {
+          continue;
+        }
+
+        // Oblicz kąt cięcia (cut angle) - im mniejszy, tym łatwiejszy strzał
+        const cueToTargetAngle = Math.atan2(target.y - cueBall.y, target.x - cueBall.x);
+        const targetToPocketAngle = Math.atan2(pocket.y - target.y, pocket.x - target.x);
+        let cutAngle = Math.abs(cueToTargetAngle - targetToPocketAngle) * (180 / Math.PI);
+        if (cutAngle > 180) cutAngle = 360 - cutAngle;
+        if (cutAngle > 90) cutAngle = 180 - cutAngle;
+
+        // Odrzuć strzały z bardzo dużym kątem cięcia (>75°)
+        if (cutAngle > 75) continue;
+
+        // Odległość bili do łuzy
+        const ballToPocketDist = Math.sqrt(
+          Math.pow(pocket.x - target.x, 2) + Math.pow(pocket.y - target.y, 2)
+        );
+
+        // Sprawdź czy bila może dotrzeć do łuzy
+        if (!isPathClear(target.x, target.y, pocket.x, pocket.y, target.id)) {
+          continue;
+        }
+
+        // Symuluj lot bili docelowej po uderzeniu
+        const targetToPocketDx = pocket.x - target.x;
+        const targetToPocketDy = pocket.y - target.y;
+        const targetToPocketDist = Math.sqrt(targetToPocketDx * targetToPocketDx + targetToPocketDy * targetToPocketDy);
+
+        // Prędkość bili docelowej po uderzeniu (zależy od kąta cięcia)
+        const transferEfficiency = Math.cos(cutAngle * Math.PI / 180);
+        const targetSpeed = 8 * transferEfficiency;
+        const targetVx = (targetToPocketDx / targetToPocketDist) * targetSpeed;
+        const targetVy = (targetToPocketDy / targetToPocketDist) * targetSpeed;
+
+        // Symuluj lot bili
+        const ballPath = simulateBallPath(target.x, target.y, targetVx, targetVy, 60);
+
+        // Sprawdź czy bila trafi do łuzy
+        let willPocket = false;
+        let closestDistToPocket = Infinity;
+
+        for (const point of ballPath) {
+          const distToPocket = Math.sqrt(
+            Math.pow(point.x - pocket.x, 2) + Math.pow(point.y - pocket.y, 2)
+          );
+
+          if (distToPocket < closestDistToPocket) {
+            closestDistToPocket = distToPocket;
+          }
+
+          if (distToPocket < POCKET_RADIUS * 0.9) {
+            willPocket = true;
+            break;
+          }
+        }
+
+        // Jeśli bila nie trafi do łuzy, pomiń ten strzał
+        if (!willPocket && closestDistToPocket > POCKET_RADIUS * 1.5) {
+          continue;
+        }
+
+        // Oblicz prawdopodobieństwo wbicia
+        let pocketingProbability = 1.0;
+
+        // Im większy kąt cięcia, tym trudniej
+        const cutAngleFactor = 1 - (cutAngle / 75);
+        pocketingProbability *= cutAngleFactor;
+
+        // Im dalej bila od łuzy, tym trudniej
+        const distanceFactor = 1 / (1 + ballToPocketDist / 300);
+        pocketingProbability *= distanceFactor;
+
+        // Im dalej bila biała od bili docelowej, tym trudniej
+        const cueDistanceFactor = 1 / (1 + cueToBallDist / 250);
+        pocketingProbability *= cueDistanceFactor;
+
+        // Bonus za proste strzały (małe kąty cięcia)
+        if (cutAngle < 15) pocketingProbability *= 1.3;
+        if (cutAngle < 5) pocketingProbability *= 1.5;
+
+        // Oblicz scoring
+        const score = pocketingProbability * 1000;
+
+        // Optymalna moc w zależności od odległości i kąta
+        let power;
+        if (cueToBallDist < 100) {
+          power = 6 + (1 - cutAngle / 75) * 3; // 6-9 dla bliskich
+        } else if (cueToBallDist < 250) {
+          power = 8 + (1 - cutAngle / 75) * 4; // 8-12 dla średnich
+        } else {
+          power = 10 + (1 - cutAngle / 75) * 5; // 10-15 dla dalekich
+        }
+
+        // Dodatkowa moc dla trudniejszych kątów
+        if (cutAngle > 45) {
+          power *= 1.15;
+        }
+
+        allShots.push({
+          target,
+          pocket,
+          aimX: contactX,
+          aimY: contactY,
+          score,
+          power,
+          cutAngle,
+          pocketingProbability
+        });
+      }
+    }
+
+    // Sortuj od najlepszego do najgorszego
+    allShots.sort((a, b) => b.score - a.score);
+
+    // Wybór strzału z inteligentną randomizacją
+    let selectedShot;
+    if (allShots.length > 0) {
+      const topShots = allShots.slice(0, Math.min(5, allShots.length));
+
+      // 70% szans na najlepszy, 20% na top 3, 10% na top 5
+      const rand = Math.random();
+      if (rand < 0.7 || topShots.length === 1) {
+        selectedShot = topShots[0];
+      } else if (rand < 0.9 && topShots.length >= 3) {
+        selectedShot = topShots[Math.floor(Math.random() * 3)];
+      } else {
+        selectedShot = topShots[Math.floor(Math.random() * topShots.length)];
+      }
+    }
+
+    if (selectedShot) {
+      const dx = selectedShot.aimX - cueBall.x;
+      const dy = selectedShot.aimY - cueBall.y;
+      const distance = Math.sqrt(dx * dx + dy * dy);
+
+      // Dodaj realistyczne odchylenie - lepsze strzały mają mniejsze odchylenie
+      const baseAccuracy = 0.96 + Math.random() * 0.08; // 96-104%
+      const skillBonus = selectedShot.pocketingProbability * 0.03; // Bonus za łatwe strzały
+      const accuracy = baseAccuracy + skillBonus;
+
+      const finalPower = selectedShot.power * accuracy;
+
+      cueBall.vx = (dx / distance) * finalPower;
+      cueBall.vy = (dy / distance) * finalPower;
+    } else {
+      // Awaryjny strzał - tylko jeśli nie ma żadnych dobrych opcji
+      const target = targetBalls[0];
+      const dx = target.x - cueBall.x;
+      const dy = target.y - cueBall.y;
+      const distance = Math.sqrt(dx * dx + dy * dy);
+
+      const power = 9;
+      cueBall.vx = (dx / distance) * power;
+      cueBall.vy = (dy / distance) * power;
+    }
+
+    setGameState("playing");
+  };
+
+  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (gameState !== "aiming" || currentPlayer !== "player") return;
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+
+    const cueBall = balls.find(b => b.type === "cue" && !b.pocketed);
+    if (!cueBall) return;
+
+    const dx = x - cueBall.x;
+    const dy = y - cueBall.y;
+    const distance = Math.sqrt(dx * dx + dy * dy);
+
+    if (distance < BALL_RADIUS * 2) {
+      setIsDragging(true);
+      setDragStart({ x, y });
+      setDragEnd({ x, y });
+    }
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!isDragging) return;
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+
+    setDragEnd({ x, y });
+  };
+
+  const handleMouseUp = () => {
+    if (!isDragging || !dragStart || !dragEnd) return;
+
+    const cueBall = balls.find(b => b.type === "cue" && !b.pocketed);
+    if (!cueBall) return;
+
+    const dx = dragStart.x - dragEnd.x;
+    const dy = dragStart.y - dragEnd.y;
+    const power = Math.min(Math.sqrt(dx * dx + dy * dy) / 10, 25); // Zwiększona moc
+
+    if (power > 0.5) {
+      const angle = Math.atan2(dy, dx);
+      cueBall.vx = Math.cos(angle) * power;
+      cueBall.vy = Math.sin(angle) * power;
+
+      setGameState("playing");
+      setMessage("Bile w ruchu...");
+    }
+
+    setIsDragging(false);
+    setDragStart(null);
+    setDragEnd(null);
+  };
+
+  // Dodaj globalne handlery dla myszy
+  useEffect(() => {
+    const handleGlobalMouseMove = (e: MouseEvent) => {
+      if (!isDragging || !canvasRef.current) return;
+
+      const rect = canvasRef.current.getBoundingClientRect();
+      // Pozwól na współrzędne poza canvas - nie ograniczaj
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+
+      setDragEnd({ x, y });
+    };
+
+    const handleGlobalMouseUp = () => {
+      if (isDragging) {
+        handleMouseUp();
+      }
+    };
+
+    if (isDragging) {
+      window.addEventListener("mousemove", handleGlobalMouseMove);
+      window.addEventListener("mouseup", handleGlobalMouseUp);
+    }
+
+    return () => {
+      window.removeEventListener("mousemove", handleGlobalMouseMove);
+      window.removeEventListener("mouseup", handleGlobalMouseUp);
+    };
+  }, [isDragging, dragStart, dragEnd, balls]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    // Czyszczenie canvas
+    ctx.clearRect(0, 0, TABLE_WIDTH, TABLE_HEIGHT);
+
+    // Rysowanie stołu z barowym stylem
+    // Gradient zielonego sukna
+    const tableGradient = ctx.createRadialGradient(
+      TABLE_WIDTH / 2, TABLE_HEIGHT / 2, 0,
+      TABLE_WIDTH / 2, TABLE_HEIGHT / 2, TABLE_HEIGHT
+    );
+    tableGradient.addColorStop(0, "#047857");
+    tableGradient.addColorStop(1, "#065f46");
+    ctx.fillStyle = tableGradient;
+    ctx.fillRect(0, 0, TABLE_WIDTH, TABLE_HEIGHT);
+    
+    // Tekstura sukna (delikatny wzór)
+    ctx.save();
+    ctx.globalAlpha = 0.05;
+    for (let i = 0; i < TABLE_HEIGHT; i += 2) {
+      ctx.strokeStyle = i % 4 === 0 ? "#000" : "#fff";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, i);
+      ctx.lineTo(TABLE_WIDTH, i);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Rysowanie drewnianego obramowania
+    ctx.save();
+    const woodGradient = ctx.createLinearGradient(0, 0, 0, 20);
+    woodGradient.addColorStop(0, "#92400e");
+    woodGradient.addColorStop(0.5, "#78350f");
+    woodGradient.addColorStop(1, "#451a03");
+    ctx.fillStyle = woodGradient;
+    ctx.fillRect(-10, -10, TABLE_WIDTH + 20, 20);
+    ctx.fillRect(-10, TABLE_HEIGHT - 10, TABLE_WIDTH + 20, 20);
+    ctx.fillRect(-10, 0, 20, TABLE_HEIGHT);
+    ctx.fillRect(TABLE_WIDTH - 10, 0, 20, TABLE_HEIGHT);
+    
+    // Wewnętrzne obramowanie
+    ctx.strokeStyle = "#451a03";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(0, 0, TABLE_WIDTH, TABLE_HEIGHT);
+    ctx.strokeStyle = "#d97706";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(2, 2, TABLE_WIDTH - 4, TABLE_HEIGHT - 4);
+    ctx.restore();
+
+    // Rysowanie łuzy z efektem 3D
+    POCKETS.forEach((pocket) => {
+      // Cień łuzy
+      const pocketGradient = ctx.createRadialGradient(
+        pocket.x, pocket.y, 0,
+        pocket.x, pocket.y, POCKET_RADIUS
+      );
+      pocketGradient.addColorStop(0, "#000000");
+      pocketGradient.addColorStop(0.7, "#1f2937");
+      pocketGradient.addColorStop(1, "#374151");
+      ctx.fillStyle = pocketGradient;
+      ctx.beginPath();
+      ctx.arc(pocket.x, pocket.y, POCKET_RADIUS, 0, Math.PI * 2);
+      ctx.fill();
+      
+      // Metalowy brzeg łuzy
+      ctx.strokeStyle = "#6b7280";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    });
+
+    // Rysowanie przewidywanej trajektorii
+    if (isDragging && dragStart && dragEnd && currentPlayer === "player") {
+      const cueBall = balls.find(b => b.type === "cue" && !b.pocketed);
+      if (cueBall) {
+        const dx = dragStart.x - dragEnd.x;
+        const dy = dragStart.y - dragEnd.y;
+        const power = Math.min(Math.sqrt(dx * dx + dy * dy) / 10, 25);
+        
+        if (power > 0.5) {
+          const angle = Math.atan2(dy, dx);
+          const vx = Math.cos(angle) * power;
+          const vy = Math.sin(angle) * power;
+          
+          // Rysowanie punktu celowania (gdzie trafisz)
+          const aimDistance = 100;
+          const aimX = cueBall.x + Math.cos(angle) * aimDistance;
+          const aimY = cueBall.y + Math.sin(angle) * aimDistance;
+          
+          // Pulsujący punkt celowania
+          const pulseSize = 8 + Math.sin(Date.now() / 200) * 2;
+          const pulseGradient = ctx.createRadialGradient(aimX, aimY, 0, aimX, aimY, pulseSize);
+          pulseGradient.addColorStop(0, "rgba(255, 255, 255, 0.9)");
+          pulseGradient.addColorStop(0.5, "rgba(255, 200, 50, 0.7)");
+          pulseGradient.addColorStop(1, "rgba(255, 100, 50, 0)");
+          ctx.fillStyle = pulseGradient;
+          ctx.beginPath();
+          ctx.arc(aimX, aimY, pulseSize, 0, Math.PI * 2);
+          ctx.fill();
+          
+          // Krzyżyk celownika
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(aimX - 8, aimY);
+          ctx.lineTo(aimX + 8, aimY);
+          ctx.moveTo(aimX, aimY - 8);
+          ctx.lineTo(aimX, aimY + 8);
+          ctx.stroke();
+          
+          // Okrąg celownika
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.6)";
+          ctx.lineWidth = 2;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.arc(aimX, aimY, 15, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          
+          // Symulacja trajektorii białej bili
+          let simX = cueBall.x;
+          let simY = cueBall.y;
+          let simVx = vx;
+          let simVy = vy;
+          const maxSteps = 12; // Skrócona trajektoria - zmniejszona z 25 do 12
+          let hitBallData: { ball: Ball; hitX: number; hitY: number; vx: number; vy: number } | null = null;
+          
+          // Grubsza, bardziej widoczna linia trajektorii
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+          ctx.lineWidth = 4;
+          ctx.setLineDash([15, 10]);
+          ctx.shadowColor = "rgba(0, 0, 0, 0.5)";
+          ctx.shadowBlur = 4;
+          ctx.beginPath();
+          ctx.moveTo(simX, simY);
+          
+          for (let step = 0; step < maxSteps; step++) {
+            simX += simVx;
+            simY += simVy;
+            simVx *= FRICTION;
+            simVy *= FRICTION;
+            
+            // Odbicia od ścian
+            if (simX - BALL_RADIUS < 0 || simX + BALL_RADIUS > TABLE_WIDTH) {
+              simVx *= -0.8;
+              simX = Math.max(BALL_RADIUS, Math.min(TABLE_WIDTH - BALL_RADIUS, simX));
+            }
+            if (simY - BALL_RADIUS < 0 || simY + BALL_RADIUS > TABLE_HEIGHT) {
+              simVy *= -0.8;
+              simY = Math.max(BALL_RADIUS, Math.min(TABLE_HEIGHT - BALL_RADIUS, simY));
+            }
+            
+            ctx.lineTo(simX, simY);
+            
+            // Sprawdzenie kolizji z inną bilą
+            let hitBall = false;
+            for (const ball of balls) {
+              if (ball.id !== cueBall.id && !ball.pocketed) {
+                const ballDx = ball.x - simX;
+                const ballDy = ball.y - simY;
+                const ballDist = Math.sqrt(ballDx * ballDx + ballDy * ballDy);
+                if (ballDist < BALL_RADIUS * 2) {
+                  hitBall = true;
+                  
+                  // Oblicz trajektorię bili po uderzeniu
+                  const collisionAngle = Math.atan2(ballDy, ballDx);
+                  const speed = Math.sqrt(simVx * simVx + simVy * simVy);
+                  const direction = Math.atan2(simVy, simVx);
+                  
+                  const velocityX = speed * Math.cos(direction - collisionAngle);
+                  const velocityY = speed * Math.sin(direction - collisionAngle);
+                  
+                  // Prędkość bili po zderzeniu (przejmuje składową X)
+                  const targetVx = Math.cos(collisionAngle) * velocityX * 0.95;
+                  const targetVy = Math.sin(collisionAngle) * velocityX * 0.95;
+                  
+                  hitBallData = {
+                    ball: ball,
+                    hitX: ball.x,
+                    hitY: ball.y,
+                    vx: targetVx,
+                    vy: targetVy
+                  };
+                  break;
+                }
+              }
+            }
+            
+            if (hitBall || Math.abs(simVx) < 0.1 && Math.abs(simVy) < 0.1) {
+              break;
+            }
+          }
+          
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.shadowColor = "transparent";
+          ctx.shadowBlur = 0;
+          
+          // Rysowanie trajektorii bili, w którą trafimy
+          if (hitBallData) {
+            let targetSimX = hitBallData.hitX;
+            let targetSimY = hitBallData.hitY;
+            let targetSimVx = hitBallData.vx;
+            let targetSimVy = hitBallData.vy;
+            
+            // Podświetlenie bili do trafienia
+            ctx.save();
+            ctx.strokeStyle = "#ffff00";
+            ctx.lineWidth = 4;
+            ctx.shadowColor = "rgba(255, 255, 0, 0.8)";
+            ctx.shadowBlur = 10;
+            ctx.beginPath();
+            ctx.arc(hitBallData.ball.x, hitBallData.ball.y, BALL_RADIUS + 4, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+            
+            // Rysuj trajektorię bili docelowej
+            ctx.strokeStyle = `rgba(${hexToRgb(hitBallData.ball.color)}, 0.9)`;
+            ctx.lineWidth = 4;
+            ctx.setLineDash([12, 8]);
+            ctx.shadowColor = `rgba(${hexToRgb(hitBallData.ball.color)}, 0.5)`;
+            ctx.shadowBlur = 4;
+            ctx.beginPath();
+            ctx.moveTo(targetSimX, targetSimY);
+            
+            for (let step = 0; step < 20; step++) { // Zmniejszono z 40 do 20
+              targetSimX += targetSimVx;
+              targetSimY += targetSimVy;
+              targetSimVx *= FRICTION;
+              targetSimVy *= FRICTION;
+              
+              // Odbicia od ścian
+              if (targetSimX - BALL_RADIUS < 0 || targetSimX + BALL_RADIUS > TABLE_WIDTH) {
+                targetSimVx *= -0.8;
+                targetSimX = Math.max(BALL_RADIUS, Math.min(TABLE_WIDTH - BALL_RADIUS, targetSimX));
+              }
+              if (targetSimY - BALL_RADIUS < 0 || targetSimY + BALL_RADIUS > TABLE_HEIGHT) {
+                targetSimVy *= -0.8;
+                targetSimY = Math.max(BALL_RADIUS, Math.min(TABLE_HEIGHT - BALL_RADIUS, targetSimY));
+              }
+              
+              ctx.lineTo(targetSimX, targetSimY);
+              
+              if (Math.abs(targetSimVx) < 0.1 && Math.abs(targetSimVy) < 0.1) {
+                break;
+              }
+            }
+            
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.shadowColor = "transparent";
+            ctx.shadowBlur = 0;
+            
+            // Rysuj strzałkę na końcu trajektorii
+            const arrowGradient = ctx.createRadialGradient(targetSimX, targetSimY, 0, targetSimX, targetSimY, 6);
+            arrowGradient.addColorStop(0, hitBallData.ball.color);
+            arrowGradient.addColorStop(1, darkenColor(hitBallData.ball.color));
+            ctx.fillStyle = arrowGradient;
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(targetSimX, targetSimY, 6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+          
+          // Kij bilardowy - ulepszone renderowanie
+          const cueLength = 80 + power * 4;
+          const cueX = cueBall.x - Math.cos(angle) * cueLength;
+          const cueY = cueBall.y - Math.sin(angle) * cueLength;
+          
+          // Cień kija
+          ctx.save();
+          ctx.strokeStyle = "rgba(0, 0, 0, 0.4)";
+          ctx.lineWidth = 8;
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          ctx.moveTo(cueBall.x - Math.cos(angle) * (BALL_RADIUS + 5) + 2, 
+                     cueBall.y - Math.sin(angle) * (BALL_RADIUS + 5) + 2);
+          ctx.lineTo(cueX + 2, cueY + 2);
+          ctx.stroke();
+          ctx.restore();
+          
+          // Główny kij
+          const cueGradient = ctx.createLinearGradient(
+            cueBall.x, cueBall.y, cueX, cueY
+          );
+          cueGradient.addColorStop(0, "#f59e0b");
+          cueGradient.addColorStop(0.3, "#d97706");
+          cueGradient.addColorStop(0.7, "#92400e");
+          cueGradient.addColorStop(1, "#451a03");
+          
+          ctx.save();
+          ctx.strokeStyle = cueGradient;
+          ctx.lineWidth = 7;
+          ctx.lineCap = "round";
+          ctx.shadowColor = "rgba(0, 0, 0, 0.3)";
+          ctx.shadowBlur = 3;
+          ctx.beginPath();
+          ctx.moveTo(cueBall.x - Math.cos(angle) * (BALL_RADIUS + 5), 
+                     cueBall.y - Math.sin(angle) * (BALL_RADIUS + 5));
+          ctx.lineTo(cueX, cueY);
+          ctx.stroke();
+          ctx.restore();
+          
+          // Highlight na kiju
+          ctx.save();
+          const highlightCueGradient = ctx.createLinearGradient(
+            cueBall.x, cueBall.y, cueX, cueY
+          );
+          highlightCueGradient.addColorStop(0, "rgba(255, 255, 255, 0.4)");
+          highlightCueGradient.addColorStop(0.3, "rgba(255, 255, 255, 0.2)");
+          highlightCueGradient.addColorStop(1, "rgba(255, 255, 255, 0)");
+          ctx.strokeStyle = highlightCueGradient;
+          ctx.lineWidth = 3;
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          const offsetX = Math.sin(angle) * 1.5;
+          const offsetY = -Math.cos(angle) * 1.5;
+          ctx.moveTo(cueBall.x - Math.cos(angle) * (BALL_RADIUS + 5) + offsetX, 
+                     cueBall.y - Math.sin(angle) * (BALL_RADIUS + 5) + offsetY);
+          ctx.lineTo(cueX + offsetX, cueY + offsetY);
+          ctx.stroke();
+          ctx.restore();
+          
+          // Końcówka kija (biała) z lepszym efektem
+          const tipGradient = ctx.createRadialGradient(cueX, cueY, 0, cueX, cueY, 5);
+          tipGradient.addColorStop(0, "#ffffff");
+          tipGradient.addColorStop(0.7, "#e5e7eb");
+          tipGradient.addColorStop(1, "#9ca3af");
+          ctx.fillStyle = tipGradient;
+          ctx.beginPath();
+          ctx.arc(cueX, cueY, 5, 0, Math.PI * 2);
+          ctx.fill();
+          
+          // Obwódka końcówki
+          ctx.strokeStyle = "#6b7280";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Rysowanie bil z ulepszoną, realistyczną grafiką 3D
+    // Najpierw rysujemy cienie pod bilami (oddzielny przebieg, aby uniknąć nakładania się bil z cieniami)
+    balls.forEach((ball) => {
+      if (!ball.pocketed) {
+        ctx.save();
+        ctx.translate(ball.x + 3, ball.y + 3);
+        ctx.beginPath();
+        ctx.arc(0, 0, ball.radius, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
+        ctx.shadowColor = "rgba(0, 0, 0, 0.4)";
+        ctx.shadowBlur = 6;
+        ctx.fill();
+        ctx.restore();
+      }
+    });
+
+    // Rysuj ringi wskazujące do kogo należy bila (pod bilami)
+    balls.forEach((ball) => {
+      if (!ball.pocketed && ball.type !== "cue" && ball.type !== "eight") {
+        ctx.save();
+        ctx.translate(ball.x, ball.y);
+        if (player?.ballType === ball.type) {
+          ctx.beginPath();
+          ctx.arc(0, 0, ball.radius + 3, 0, Math.PI * 2);
+          ctx.strokeStyle = "rgba(34, 197, 94, 0.8)"; // Zielony
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        } else if (bot.ballType === ball.type) {
+          ctx.beginPath();
+          ctx.arc(0, 0, ball.radius + 3, 0, Math.PI * 2);
+          ctx.strokeStyle = "rgba(239, 68, 68, 0.8)"; // Czerwony
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    });
+
+    // Rysowanie samych bil
+    balls.forEach((ball) => {
+      if (!ball.pocketed) {
+        ctx.save();
+        ctx.translate(ball.x, ball.y);
+        ctx.rotate(ball.rotation);
+
+        // Ścieżka klipująca - zachowuje idealny okrąg przy malowaniu pasków
+        ctx.beginPath();
+        ctx.arc(0, 0, ball.radius, 0, Math.PI * 2);
+        ctx.clip();
+
+        // 1. Tło bili i paski
+        if (ball.type === "cue") {
+          ctx.fillStyle = "#f3f4f6";
+          ctx.fillRect(-ball.radius, -ball.radius, ball.radius * 2, ball.radius * 2);
+        } else if (ball.stripe) {
+          // Bila w paski: biała podstawa, kolorowy pas
+          ctx.fillStyle = "#f3f4f6";
+          ctx.fillRect(-ball.radius, -ball.radius, ball.radius * 2, ball.radius * 2);
+          
+          const stripeWidth = ball.radius * 1.0;
+          ctx.fillStyle = ball.color;
+          ctx.fillRect(-ball.radius, -stripeWidth / 2, ball.radius * 2, stripeWidth);
+          
+          // Krawędzie paska
+          ctx.strokeStyle = darkenColor(ball.color);
+          ctx.lineWidth = 0.5;
+          ctx.beginPath();
+          ctx.moveTo(-ball.radius, -stripeWidth / 2);
+          ctx.lineTo(ball.radius, -stripeWidth / 2);
+          ctx.moveTo(-ball.radius, stripeWidth / 2);
+          ctx.lineTo(ball.radius, stripeWidth / 2);
+          ctx.stroke();
+        } else {
+          // Bila pełna: kolorowe tło
+          ctx.fillStyle = ball.color;
+          ctx.fillRect(-ball.radius, -ball.radius, ball.radius * 2, ball.radius * 2);
+        }
+
+        // 2. Numer na bili
+        if (ball.id !== 0) {
+          ctx.save();
+          // Anulujemy obrót dla czytelności (numery zawsze są poziomo)
+          ctx.rotate(-ball.rotation);
+          
+          // Białe kółko
+          ctx.beginPath();
+          ctx.arc(0, 0, ball.radius * 0.55, 0, Math.PI * 2);
+          ctx.fillStyle = "#ffffff";
+          ctx.fill();
+          ctx.strokeStyle = "rgba(0, 0, 0, 0.15)";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          
+          // Tekst (numer)
+          ctx.fillStyle = ball.id === 8 ? "#000000" : ball.color;
+          ctx.font = `bold ${ball.radius * 0.85}px Arial`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(ball.id.toString(), 0, ball.radius * 0.05);
+          ctx.restore();
+        }
+
+        // 3. Oświetlenie globalne sfery (Zresetowany obrót, by światło zawsze padało z tej samej strony)
+        ctx.rotate(-ball.rotation);
+
+        // Dolne zaciemnienie sferyczne (głębia)
+        const innerShadow = ctx.createRadialGradient(
+          -ball.radius * 0.2, -ball.radius * 0.2, ball.radius * 0.5,
+          0, 0, ball.radius
+        );
+        innerShadow.addColorStop(0, "rgba(0, 0, 0, 0)");
+        innerShadow.addColorStop(0.8, "rgba(0, 0, 0, 0.15)");
+        innerShadow.addColorStop(1, "rgba(0, 0, 0, 0.6)");
+        
+        ctx.fillStyle = innerShadow;
+        ctx.beginPath();
+        ctx.arc(0, 0, ball.radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Główny refleks świetlny na górze
+        const specularHighlight = ctx.createRadialGradient(
+          -ball.radius * 0.4, -ball.radius * 0.4, 0,
+          -ball.radius * 0.4, -ball.radius * 0.4, ball.radius * 0.6
+        );
+        specularHighlight.addColorStop(0, "rgba(255, 255, 255, 0.85)");
+        specularHighlight.addColorStop(0.3, "rgba(255, 255, 255, 0.3)");
+        specularHighlight.addColorStop(1, "rgba(255, 255, 255, 0)");
+        
+        ctx.fillStyle = specularHighlight;
+        ctx.beginPath();
+        ctx.arc(0, 0, ball.radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+      }
+    });
+  }, [balls, isDragging, dragStart, dragEnd, currentPlayer]);
+
+  // Funkcje pomocnicze do kolorów
+  const lightenColor = (color: string) => {
+    const hex = color.replace("#", "");
+    const r = Math.min(255, parseInt(hex.substr(0, 2), 16) + 60);
+    const g = Math.min(255, parseInt(hex.substr(2, 2), 16) + 60);
+    const b = Math.min(255, parseInt(hex.substr(4, 2), 16) + 60);
+    return `#${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${b.toString(16).padStart(2, "0")}`;
+  };
+
+  const darkenColor = (color: string) => {
+    const hex = color.replace("#", "");
+    const r = Math.max(0, parseInt(hex.substr(0, 2), 16) - 40);
+    const g = Math.max(0, parseInt(hex.substr(2, 2), 16) - 40);
+    const b = Math.max(0, parseInt(hex.substr(4, 2), 16) - 40);
+    return `#${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${b.toString(16).padStart(2, "0")}`;
+  };
+
+  const hexToRgb = (hex: string) => {
+    const cleanHex = hex.replace("#", "");
+    const r = parseInt(cleanHex.substr(0, 2), 16);
+    const g = parseInt(cleanHex.substr(2, 2), 16);
+    const b = parseInt(cleanHex.substr(4, 2), 16);
+    return `${r}, ${g}, ${b}`;
+  };
+
+  const handleRestart = () => {
+    initializeBalls();
+    setCurrentPlayer("player");
+    setGameState("aiming");
+    setMessage("Twoja kolej! Ustaw siłę uderzenia.");
+    setWinner(null);
+    setPlayer(prev => prev ? { ...prev, ballType: null, pocketedBalls: [] } : prev);
+    setBot(prev => ({ ...prev, ballType: null, pocketedBalls: [] }));
+  };
+
+  return (
+    <div className="size-full flex flex-col bg-gradient-to-br from-slate-800 via-slate-700 to-slate-900">
+      {/* Nagłówek */}
+      <div className="bg-slate-900 shadow-lg p-4">
+        <div className="max-w-7xl mx-auto flex items-center justify-between">
+          <button
+            onClick={() => navigate("/")}
+            className="flex items-center gap-2 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg transition-colors"
+          >
+            <Home className="size-5" />
+            <span>Menu</span>
+          </button>
+          
+          <h1 className="text-2xl font-bold text-white">8 Ball Pool</h1>
+          
+          <button
+            onClick={handleRestart}
+            className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-500 text-white rounded-lg transition-colors"
+          >
+            <RotateCcw className="size-5" />
+            <span>Nowa gra</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Obszar gry */}
+      <div className="flex-1 flex items-center justify-center p-8">
+        <div className="space-y-6">
+          {/* Informacje o graczach */}
+          <div className="flex items-center justify-between gap-8 px-4">
+            <div className={`flex items-center gap-3 px-6 py-3 rounded-xl ${
+              currentPlayer === "player" ? "bg-green-600 ring-4 ring-green-400" : "bg-slate-700"
+            }`}>
+              {player && (
+                <>
+                  <div
+                    className="w-10 h-10 rounded-full flex items-center justify-center"
+                    style={{ backgroundColor: player.avatarColor }}
+                  >
+                    <span className="text-white font-bold text-sm">
+                      {player.nickname[0].toUpperCase()}
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-white font-bold">{player.nickname}</span>
+                    {player.ballType && (
+                      <div className="flex items-center gap-1">
+                        <span className="text-xs text-white/80">
+                          {player.ballType === "solid" ? "Pełne" : "Paski"}:
+                        </span>
+                        <div className="flex gap-1">
+                          {balls.filter(b => b.type === player.ballType && !b.pocketed && b.type !== "cue" && b.type !== "eight").map((ball) => (
+                            <div
+                              key={ball.id}
+                              className="relative w-5 h-5 rounded-full border border-white/50 flex items-center justify-center text-[8px] font-bold"
+                              style={{ backgroundColor: ball.color, color: ball.id === 8 ? "#000" : "#fff" }}
+                              title={`Bila ${ball.id}`}
+                            >
+                              {ball.stripe && (
+                                <div className="absolute inset-0 flex items-center justify-center">
+                                  <div className="w-full h-2 bg-white/90" />
+                                </div>
+                              )}
+                              <span className="relative z-10 drop-shadow-sm">{ball.id}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="text-white font-bold text-lg px-6 py-2 bg-yellow-600 rounded-lg">
+              {message}
+            </div>
+
+            <div className={`flex items-center gap-3 px-6 py-3 rounded-xl ${
+              currentPlayer === "bot" ? "bg-red-600 ring-4 ring-red-400" : "bg-slate-700"
+            }`}>
+              <div className="flex flex-col gap-1">
+                {bot.ballType && (
+                  <div className="flex items-center gap-1">
+                    <div className="flex gap-1">
+                      {balls.filter(b => b.type === bot.ballType && !b.pocketed && b.type !== "cue" && b.type !== "eight").map((ball) => (
+                        <div
+                          key={ball.id}
+                          className="relative w-5 h-5 rounded-full border border-white/50 flex items-center justify-center text-[8px] font-bold"
+                          style={{ backgroundColor: ball.color, color: ball.id === 8 ? "#000" : "#fff" }}
+                          title={`Bila ${ball.id}`}
+                        >
+                          {ball.stripe && (
+                            <div className="absolute inset-0 flex items-center justify-center">
+                              <div className="w-full h-2 bg-white/90" />
+                            </div>
+                          )}
+                          <span className="relative z-10 drop-shadow-sm">{ball.id}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <span className="text-xs text-white/80">
+                      :{bot.ballType === "solid" ? "Pełne" : "Paski"}
+                    </span>
+                  </div>
+                )}
+                <span className="text-white font-bold text-right">{bot.nickname}</span>
+              </div>
+              <div
+                className="w-10 h-10 rounded-full flex items-center justify-center"
+                style={{ backgroundColor: bot.avatarColor }}
+              >
+                <span className="text-white font-bold text-sm">B</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Stół bilardowy */}
+          <div className="bg-yellow-900 p-6 rounded-2xl shadow-2xl">
+            <canvas
+              ref={canvasRef}
+              width={TABLE_WIDTH}
+              height={TABLE_HEIGHT}
+              className="cursor-crosshair"
+              onMouseDown={handleMouseDown}
+              onMouseMove={handleMouseMove}
+              onMouseUp={handleMouseUp}
+            />
+            
+            {/* Wskaźnik mocy uderzenia */}
+            {isDragging && dragStart && dragEnd && (
+              <div className="mt-4 space-y-2">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-yellow-200 font-semibold">MOC UDERZENIA</span>
+                  <span className="text-white font-bold">
+                    {Math.min(100, Math.round((Math.sqrt(Math.pow(dragStart.x - dragEnd.x, 2) + Math.pow(dragStart.y - dragEnd.y, 2)) / 300) * 100))}%
+                  </span>
+                </div>
+                <div className="relative h-6 bg-slate-800 rounded-full overflow-hidden border-2 border-yellow-700">
+                  <div
+                    className="absolute inset-y-0 left-0 bg-gradient-to-r from-green-500 via-yellow-500 to-red-500 transition-all duration-100 rounded-full"
+                    style={{
+                      width: `${Math.min(100, (Math.sqrt(Math.pow(dragStart.x - dragEnd.x, 2) + Math.pow(dragStart.y - dragEnd.y, 2)) / 300) * 100)}%`
+                    }}
+                  />
+                  <div className="absolute inset-0 flex items-center justify-center">
+                    <div className="w-full h-1 bg-white/20" />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Instrukcje */}
+          <div className="text-center text-white bg-slate-800 p-4 rounded-xl">
+            <p className="text-sm">
+              Przeciągnij od białej bili w kierunku przeciwnym do uderzenia. Długość przeciągnięcia = siła uderzenia.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Modal końca gry */}
+      {gameState === "gameover" && (
+        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 backdrop-blur-sm">
+          <div className="bg-gradient-to-br from-slate-800 to-slate-900 p-10 rounded-3xl shadow-2xl border-4 border-yellow-500 max-w-md w-full mx-4 animate-in fade-in zoom-in duration-300">
+            {/* Trofeum lub ikona wygranej */}
+            <div className="flex justify-center mb-6">
+              <div className="w-24 h-24 bg-gradient-to-br from-yellow-400 to-yellow-600 rounded-full flex items-center justify-center shadow-xl">
+                <span className="text-5xl">🏆</span>
+              </div>
+            </div>
+
+            {/* Informacja o zwycięzcy */}
+            <div className="text-center mb-8">
+              <h2 className="text-4xl font-bold text-white mb-4">
+                {winner === player?.nickname ? "Wygrałeś!" : "Przegrałeś!"}
+              </h2>
+              <p className="text-xl text-yellow-300 font-semibold mb-2">
+                Zwycięzca: {winner}
+              </p>
+              <p className="text-sm text-gray-300">
+                {message}
+              </p>
+            </div>
+
+            {/* Przyciski */}
+            <div className="space-y-3">
+              <button
+                onClick={handleRestart}
+                className="w-full flex items-center justify-center gap-3 px-6 py-4 bg-green-600 hover:bg-green-500 text-white text-lg font-bold rounded-xl transition-all hover:scale-105 shadow-lg"
+              >
+                <RotateCcw className="size-6" />
+                <span>Zagraj ponownie</span>
+              </button>
+              
+              <button
+                onClick={() => navigate("/")}
+                className="w-full flex items-center justify-center gap-3 px-6 py-4 bg-slate-700 hover:bg-slate-600 text-white text-lg font-bold rounded-xl transition-all hover:scale-105 shadow-lg"
+              >
+                <Home className="size-6" />
+                <span>Powrót do menu</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
